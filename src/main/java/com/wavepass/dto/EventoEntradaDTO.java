@@ -3,7 +3,6 @@ package com.wavepass.dto;
 import com.wavepass.model.CategoriaEvento;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
-
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
