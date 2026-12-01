@@ -3,7 +3,6 @@ package com.wavepass.dto;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.wavepass.model.PerfilUsuario;
 import com.wavepass.model.Usuario;
-
 import java.time.LocalDate;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)

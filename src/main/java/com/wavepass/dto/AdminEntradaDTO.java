@@ -21,5 +21,9 @@ public record AdminEntradaDTO (
 
         @NotBlank(message = "A senha é obrigatória")
         @Size(min = 6, message = "A senha deve ter pelo menos 6 caracteres")
+        @Pattern(
+                regexp = "^(?=.*[0-9])(?=.*[a-z])(?=.*[A-Z])(?=.*[!@#$%^&*()_+\\-=\\[\\]{};':\"\\\\|,.<>/?]).*$",
+                message = "A senha deve conter pelo menos uma letra maiúscula, uma minúscula, um número e um caractere especial"
+        )
         String senha
 ) {}
