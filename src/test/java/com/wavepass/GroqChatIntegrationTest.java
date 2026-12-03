@@ -5,6 +5,14 @@ import com.sun.net.httpserver.HttpServer;
 import com.wavepass.exception.AssistenteIndisponivelException;
 import com.wavepass.exception.AssistenteLimiteExcedidoException;
 import com.wavepass.service.ChatService;
+import com.wavepass.dto.ChatEntradaDTO;
+import com.wavepass.model.Chat;
+import com.wavepass.model.Mensagem;
+import com.wavepass.model.TipoMensagem;
+import com.wavepass.model.Usuario;
+import com.wavepass.repository.ChatRepository;
+import com.wavepass.repository.MensagemRepository;
+import com.wavepass.repository.UsuarioRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +27,9 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.time.LocalDateTime;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,20 +59,35 @@ class GroqChatIntegrationTest {
     private static volatile long atraso;
     private static volatile boolean chamarFerramenta;
     private static HttpServer servidor;
+    private static volatile int maxCaracteresConversa = Integer.MAX_VALUE;
 
     @Autowired
     private ChatService chatService;
+
+    @Autowired
+    private UsuarioRepository usuarioRepository;
+
+    @Autowired
+    private ChatRepository chatRepository;
+
+    @Autowired
+    private MensagemRepository mensagemRepository;
 
     @DynamicPropertySource
     static void configurarProvedor(DynamicPropertyRegistry registry) throws IOException {
         servidor = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         servidor.setExecutor(executor);
         servidor.createContext("/v1/chat/completions", exchange -> {
-            requisicoes.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            String requisicao = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            requisicoes.add(requisicao);
             long atrasoAtual = atraso;
             int status = 200;
             String resposta;
-            if (falhasRestantes.getAndUpdate(valor -> Math.max(0, valor - 1)) > 0) {
+            if (caracteresConversa(requisicao) > maxCaracteresConversa) {
+                status = 429;
+                exchange.getResponseHeaders().set("Retry-After", "1");
+                resposta = "{\"error\":{\"message\":\"Token rate limit reached\",\"type\":\"rate_limit_error\"}}";
+            } else if (falhasRestantes.getAndUpdate(valor -> Math.max(0, valor - 1)) > 0) {
                 status = codigoFalha;
                 exchange.getResponseHeaders().set("Retry-After", "0.01");
                 resposta = "{\"error\":{\"message\":\"Falha simulada\",\"type\":\"api_error\"}}";
@@ -112,7 +138,8 @@ class GroqChatIntegrationTest {
         ferramentaSolicitada.set(false);
         codigoFalha = 0;
         atraso = 0;
-        chamarFerramenta = false;
+        chamarFerramenta = true;
+        maxCaracteresConversa = Integer.MAX_VALUE;
     }
 
     @AfterAll
@@ -134,9 +161,41 @@ class GroqChatIntegrationTest {
                 .containsExactly("system", "system", "user", "assistant", "tool");
         assertThat(JsonPath.<String>read(segundaRequisicao, "$.messages[3].tool_calls[0].function.name"))
                 .isEqualTo("listarProximosEventos");
-        assertThat(JsonPath.<String>read(segundaRequisicao, "$.messages[4].content")).isEqualTo("[]");
+        assertThat(JsonPath.<List<?>>read(JsonPath.<String>read(segundaRequisicao, "$.messages[4].content"), "$.eventos")).isEmpty();
         assertThat(JsonPath.<String>read(segundaRequisicao, "$.reasoning_effort")).isEqualTo("low");
         assertThat(JsonPath.<Number>read(segundaRequisicao, "$.temperature").doubleValue()).isEqualTo(0.2);
+        assertThat(JsonPath.<Number>read(requisicoes.getFirst(), "$.max_completion_tokens").intValue()).isEqualTo(512);
+        assertThat(JsonPath.<Number>read(segundaRequisicao, "$.max_completion_tokens").intValue()).isEqualTo(1200);
+    }
+
+    @Test
+    void chatIdComHistoricoLongoRespeitaOrcamentoDoProvedorSemApagarMensagens() {
+        Usuario usuario = usuarioRepository.save(Usuario.builder().nome("Teste histórico")
+                .email(UUID.randomUUID() + "@example.com").senha("senha-teste").build());
+        Chat chat = chatRepository.save(Chat.builder().usuario(usuario).build());
+        for (int i = 1; i <= 20; i++) {
+            mensagemRepository.save(Mensagem.builder().chat(chat).ordem(i).criadoEm(LocalDateTime.now())
+                    .tipo(i % 2 == 0 ? TipoMensagem.ASSISTANT : TipoMensagem.USER)
+                    .conteudo("Mensagem " + i + ": " + "Festival Sunset 2027, Belo Horizonte/MG. ".repeat(100)).build());
+        }
+        maxCaracteresConversa = 4100;
+        var resposta = chatService.responderPergunta(new ChatEntradaDTO("Desses eventos, qual custa menos?", null, chat.getId()), usuario);
+        assertThat(resposta.chatId()).isEqualTo(chat.getId());
+        assertThat(resposta.resposta()).isEqualTo("Nenhum próximo evento cadastrado.");
+        assertThat(requisicoes).hasSize(2);
+        for (String requisicao : requisicoes) {
+            assertThat(caracteresConversa(requisicao)).isLessThanOrEqualTo(4100);
+            assertThat(requisicao).contains("Mensagem 20:", "Festival Sunset 2027");
+        }
+        assertThat(mensagemRepository.findTop20ByChat_IdOrderByOrdemDescIdDesc(chat.getId()))
+                .anySatisfy(mensagem -> assertThat(mensagem.getConteudo().length()).isGreaterThan(1200));
+    }
+
+    private static int caracteresConversa(String requisicao) {
+        List<Map<String, Object>> mensagens = JsonPath.read(requisicao, "$.messages");
+        return mensagens.stream().filter(mensagem -> List.of("user", "assistant").contains(mensagem.get("role")))
+                .map(mensagem -> mensagem.get("content")).filter(String.class::isInstance)
+                .map(String.class::cast).mapToInt(String::length).sum();
     }
 
     @ParameterizedTest
@@ -147,7 +206,7 @@ class GroqChatIntegrationTest {
 
         assertThat(chatService.responderPergunta("Quais eventos temos?"))
                 .isEqualTo("Nenhum próximo evento cadastrado.");
-        assertThat(requisicoes).hasSize(2);
+        assertThat(requisicoes).hasSize(3);
     }
 
     @Test

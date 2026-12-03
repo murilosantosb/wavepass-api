@@ -1,6 +1,8 @@
 package com.wavepass.dto;
 
 import jakarta.validation.Valid;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -29,6 +31,8 @@ public record ChatEntradaDTO(
     }
 
     @AssertTrue(message = "O histórico deve ter no máximo 40000 caracteres")
+    @JsonIgnore
+    @Schema(hidden = true)
     public boolean isHistoricoDentroDoLimite() {
         return historico.stream()
                 .filter(mensagem -> mensagem != null && mensagem.conteudo() != null)

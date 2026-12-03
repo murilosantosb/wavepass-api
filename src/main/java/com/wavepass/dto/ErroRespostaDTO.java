@@ -11,7 +11,13 @@ public record ErroRespostaDTO(
         Integer status,
         String mensagem,
         String caminho,
-        List<CampoErroDTO> erros
+        List<CampoErroDTO> erros,
+        Long tentarNovamenteEmSegundos
 ) {
+    public ErroRespostaDTO(LocalDateTime timestamp, Integer status, String mensagem,
+                          String caminho, List<CampoErroDTO> erros) {
+        this(timestamp, status, mensagem, caminho, erros, null);
+    }
+
     public record CampoErroDTO(String campo, String mensagem) {}
 }

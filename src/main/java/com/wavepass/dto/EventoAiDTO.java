@@ -14,5 +14,6 @@ public record EventoAiDTO(
         BigDecimal precoMinimo,
         int faixaEtaria,
         String cidade,
-        String estado
+        String estado,
+        String situacao
 ) {}
