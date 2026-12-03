@@ -25,4 +25,7 @@ public interface EventoRepository extends JpaRepository<Evento, Long>, JpaSpecif
     @Override
     @EntityGraph(attributePaths = "sessoes")
     List<Evento> findAll(Specification<Evento> spec);
+
+    @EntityGraph(attributePaths = "sessoes")
+    List<Evento> findByIdIn(List<Long> ids);
 }

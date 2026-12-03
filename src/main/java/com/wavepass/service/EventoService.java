@@ -4,15 +4,19 @@ package com.wavepass.service;
 import com.wavepass.dto.EventoEntradaDTO;
 import com.wavepass.dto.EventoFiltroDTO;
 import com.wavepass.dto.EventoAiDTO;
+import com.wavepass.dto.BuscaEventosAiDTO;
+import com.wavepass.dto.EventoConsultaAiDTO;
+import com.wavepass.dto.EventoDetalhesAiDTO;
 import com.wavepass.exception.RecursoNaoEncontradoException;
 import com.wavepass.model.*;
 import com.wavepass.repository.EventoRepository;
 import com.wavepass.repository.UsuarioRepository;
 import com.wavepass.specification.EventoSpecification;
+import com.wavepass.specification.EventoAiSpecification;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.domain.Specification;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.security.access.AccessDeniedException;
@@ -21,17 +25,19 @@ import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.math.BigDecimal;
 import java.time.Clock;
-import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.temporal.TemporalAdjusters;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Comparator;
+import java.util.Map;
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @Service
 @RequiredArgsConstructor
 public class EventoService {
+    private static final Logger log = LoggerFactory.getLogger(EventoService.class);
 
     private final EventoRepository eventoRepository;
     private final Clock clock;
@@ -88,89 +94,79 @@ public class EventoService {
             Boolean incluirPrecoMaximo,
             String localizacao) {
 
-        LocalDateTime agora = LocalDateTime.now(clock);
-        LocalDateTime inicio = agora;
-        LocalDateTime fim = null;
-
-        if (dataInicial != null && dataInicial.atStartOfDay().isAfter(inicio)) {
-            inicio = dataInicial.atStartOfDay();
-        }
-
-        if (dataFinal != null) {
-            fim = dataFinal.plusDays(1).atStartOfDay();
-        }
-
-        if (Boolean.TRUE.equals(nesteFimDeSemana)) {
-            LocalDate sabado = agora.toLocalDate()
-                    .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-                    .plusDays(5);
-
-            if (sabado.atStartOfDay().isAfter(inicio)) {
-                inicio = sabado.atStartOfDay();
-            }
-
-            LocalDateTime fimDeSemana = sabado.plusDays(2).atStartOfDay();
-
-            if (fim == null || fimDeSemana.isBefore(fim)) {
-                fim = fimDeSemana;
-            }
-        }
-
-        LocalDateTime inicioConsulta = inicio;
-        LocalDateTime fimConsulta = fim;
-        CategoriaEvento categoriaConsulta;
-        try {
-            categoriaConsulta = categoria == null || categoria.isBlank()
-                    ? null : CategoriaEvento.porDescricao(categoria);
-        } catch (IllegalArgumentException exception) {
-            return List.of();
-        }
-
-        Specification<Evento> filtro = (root, query, cb) -> {
-            var criterios = new ArrayList<jakarta.persistence.criteria.Predicate>();
-            var sessoes = root.join("sessoes");
-            query.distinct(true);
-
-            criterios.add(cb.greaterThanOrEqualTo(
-                    sessoes.get("dataHora"), inicioConsulta));
-
-            if (fimConsulta != null) {
-                criterios.add(cb.lessThan(
-                        sessoes.get("dataHora"), fimConsulta));
-            }
-
-            if (categoriaConsulta != null) {
-                criterios.add(cb.equal(root.get("categoria"), categoriaConsulta));
-            }
-
-            if (precoMaximo != null) {
-                criterios.add(Boolean.TRUE.equals(incluirPrecoMaximo)
-                        ? cb.lessThanOrEqualTo(root.get("precoMinimo"), precoMaximo)
-                        : cb.lessThan(root.get("precoMinimo"), precoMaximo));
-            }
-
-            return cb.and(
-                    criterios.toArray(jakarta.persistence.criteria.Predicate[]::new));
-        };
-
-        Specification<Evento> filtroLocalizacao = EventoSpecification.naLocalizacao(localizacao);
-        if (filtroLocalizacao != null) {
-            filtro = filtro.and(filtroLocalizacao);
-        }
-
-        return eventoRepository.findAll(filtro).stream()
-                .map(evento -> new EventoAiDTO(
-                        evento.getId(), evento.getNome(), evento.getArtistas(), evento.getCategoria(),
-                        evento.getSessoes().stream().map(SessaoEvento::getDataHora)
-                                .filter(data -> !data.isBefore(inicioConsulta))
-                                .filter(data -> fimConsulta == null || data.isBefore(fimConsulta))
-                                .min(Comparator.naturalOrder()).orElseThrow(),
-                        evento.getLocal(), evento.getPrecoMinimo(), evento.getFaixaEtaria(),
-                        evento.getCidade(), evento.getEstado()))
-                .sorted(Comparator.comparing(EventoAiDTO::dataHora).thenComparing(EventoAiDTO::id))
-                .toList();
+        var uf = EstadoBrasil.porNomeOuSigla(localizacao);
+        return consultarEventos(new EventoConsultaAiDTO(null, null, categoria,
+                uf == null ? localizacao : null, uf == null ? null : uf.name(),
+                dataInicial, dataFinal, nesteFimDeSemana, precoMaximo, incluirPrecoMaximo,
+                false, 0, 20)).eventos();
     }
 
+    @Transactional(readOnly = true)
+    public BuscaEventosAiDTO consultarEventos(EventoConsultaAiDTO filtro) {
+        int pagina = filtro.pagina() == null ? 0 : filtro.pagina();
+        int tamanho = filtro.tamanho() == null ? 10 : filtro.tamanho();
+        if (pagina < 0 || pagina > 10000 || tamanho < 1 || tamanho > 20) {
+            throw new IllegalArgumentException("Informe página entre 0 e 10000 e tamanho entre 1 e 20.");
+        }
+        LocalDateTime agora = LocalDateTime.now(clock);
+        var periodo = EventoAiSpecification.periodo(filtro, agora);
+        var especificacao = EventoAiSpecification.comFiltros(filtro, periodo);
+        var resultado = eventoRepository.findAll(especificacao, PageRequest.of(pagina, tamanho));
+        var ids = resultado.getContent().stream().map(Evento::getId).toList();
+        var eventosPorId = ids.isEmpty() ? Map.<Long, Evento>of()
+                : eventoRepository.findByIdIn(ids).stream()
+                        .collect(Collectors.toMap(Evento::getId, evento -> evento));
+        var eventos = ids.stream().map(eventosPorId::get).map(evento -> new EventoAiDTO(
+                evento.getId(), evento.getNome(), evento.getArtistas(), evento.getCategoria(),
+                evento.getSessoes().stream().map(SessaoEvento::getDataHora).filter(periodo::contem)
+                        .min(Comparator.naturalOrder()).orElse(null),
+                evento.getLocal(), evento.getPrecoMinimo(), evento.getFaixaEtaria(), evento.getCidade(),
+                evento.getEstado(), situacao(evento, agora))).toList();
+        log.info("Busca de eventos: pagina={} retornados={} total={}", pagina, eventos.size(), resultado.getTotalElements());
+        return new BuscaEventosAiDTO(eventos, resultado.getTotalElements(), pagina,
+                tamanho, resultado.hasNext(), null);
+    }
+
+    @Transactional(readOnly = true)
+    public EventoDetalhesAiDTO obterDetalhesEvento(Long id) {
+        return obterDetalhesEvento(id, 0);
+    }
+
+    @Transactional(readOnly = true)
+    public EventoDetalhesAiDTO obterDetalhesEvento(Long id, Integer paginaSolicitada) {
+        if (id == null || id <= 0) throw new IllegalArgumentException("Informe um ID de evento positivo retornado pela busca.");
+        int pagina = paginaSolicitada == null ? 0 : paginaSolicitada;
+        if (pagina < 0 || pagina > 10000) throw new IllegalArgumentException("Informe uma página entre 0 e 10000.");
+        int tamanho = 20;
+        Evento evento = buscarPorId(id);
+        return new EventoDetalhesAiDTO(evento.getId(), evento.getNome(), evento.getArtistas(),
+                evento.getCategoria(), evento.getGenero(), evento.getLocal(), evento.getCidade(), evento.getEstado(),
+                evento.getPrecoMinimo(), evento.getFaixaEtaria(), limitarDescricao(evento.getDescricaoCurta()),
+                limitarDescricao(evento.getDescricaoCompleta()),
+                evento.getSessoes().stream().map(SessaoEvento::getDataHora).sorted()
+                        .skip((long) pagina * tamanho).limit(tamanho).toList(),
+                evento.getSetores().stream().sorted(Comparator.comparing(Setor::getId))
+                        .skip((long) pagina * tamanho).limit(tamanho)
+                        .map(setor -> new EventoDetalhesAiDTO.SetorAiDTO(setor.getTipo(), setor.getPreco())).toList(),
+                situacao(evento, LocalDateTime.now(clock)), pagina, tamanho, evento.getSessoes().size(), evento.getSetores().size(),
+                (long) (pagina + 1) * tamanho < evento.getSessoes().size(),
+                (long) (pagina + 1) * tamanho < evento.getSetores().size(),
+                descricaoLonga(evento.getDescricaoCurta()) || descricaoLonga(evento.getDescricaoCompleta()));
+    }
+
+    private boolean descricaoLonga(String descricao) {
+        return descricao != null && descricao.length() > 4000;
+    }
+
+    private String limitarDescricao(String descricao) {
+        return descricaoLonga(descricao) ? descricao.substring(0, 4000) : descricao;
+    }
+
+    private String situacao(Evento evento, LocalDateTime agora) {
+        if (evento.getSessoes().isEmpty()) return "SEM_SESSOES";
+        return evento.getSessoes().stream().anyMatch(sessao -> !sessao.getDataHora().isBefore(agora))
+                ? "FUTURO" : "ENCERRADO";
+    }
     @Transactional(readOnly = true)
     public Page<Evento> listarMeusEventos(Pageable pageable) {
         Usuario usuarioLogado = getUsuarioLogado();

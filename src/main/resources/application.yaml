@@ -26,6 +26,7 @@ spring:
         options:
           model: openai/gpt-oss-20b
           temperature: 0.2
+          max-completion-tokens: ${GROQ_MAX_COMPLETION_TOKENS:2048}
 
   model:
     chat: openai
@@ -45,4 +46,12 @@ api:
     master:
       email: ${WAVEPASS_MASTER_EMAIL}
       password: ${WAVEPASS_MASTER_PASSWORD}
+
+wavepass:
+  chat:
+    historico:
+      max-caracteres: ${CHAT_MAX_CARACTERES_HISTORICO:4000}
+      max-caracteres-mensagem: ${CHAT_MAX_CARACTERES_MENSAGEM:1200}
+    max-tokens-consulta: ${CHAT_MAX_TOKENS_CONSULTA:512}
+    max-tokens-resposta: ${CHAT_MAX_TOKENS_RESPOSTA:1200}
 

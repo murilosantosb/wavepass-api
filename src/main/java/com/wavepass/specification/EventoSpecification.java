@@ -30,12 +30,34 @@ public class EventoSpecification {
                 .orElse(null);
     }
 
-    private static Specification<Evento> comNome(String nome){
+    public static Specification<Evento> comNome(String nome){
+        return contendo("nome", nome);
+    }
 
-        if (nome == null || nome.isBlank()) return null;
+    public static Specification<Evento> comArtista(String artista) {
+        return contendo("artistas", artista);
+    }
 
-        return (root, query, cb) ->
-                cb.like(cb.lower(root.get("nome")), "%" + nome.trim().toLowerCase() + "%");
+    private static Specification<Evento> contendo(String campo, String texto) {
+        if (texto == null || texto.isBlank()) return null;
+        String termo = "%" + EstadoBrasil.normalizar(texto).replace("\\", "\\\\")
+                .replace("%", "\\%").replace("_", "\\_") + "%";
+        return (root, query, cb) -> cb.like(semAcentos(cb, root.get(campo)), termo, '\\');
+    }
+
+    public static Specification<Evento> naCidade(String cidade) {
+        if (cidade == null || cidade.isBlank()) return null;
+        return (root, query, cb) -> cb.equal(semAcentos(cb, root.get("cidade")),
+                EstadoBrasil.normalizar(cidade));
+    }
+
+    public static Specification<Evento> noEstado(String estado) {
+        if (estado == null || estado.isBlank()) return null;
+        EstadoBrasil uf = EstadoBrasil.porNomeOuSigla(estado);
+        if (uf == null) throw new IllegalArgumentException("Estado inválido. Use uma sigla ou nome de estado brasileiro.");
+        return (root, query, cb) -> cb.or(
+                cb.equal(semAcentos(cb, root.get("estado")), EstadoBrasil.normalizar(uf.name())),
+                cb.equal(semAcentos(cb, root.get("estado")), uf.nomeNormalizado()));
     }
 
     private static Specification<Evento> comGenero(String genero){
@@ -59,21 +81,8 @@ public class EventoSpecification {
     public static Specification<Evento> naLocalizacao(String localizacao) {
         if(localizacao == null || localizacao.isBlank()) return null;
 
-        String valor = EstadoBrasil.normalizar(localizacao);
-        String termo = "%" + valor.replace("\\", "\\\\")
-                .replace("%", "\\%").replace("_", "\\_") + "%";
         EstadoBrasil estado = EstadoBrasil.porNomeOuSigla(localizacao);
-
-        return (root, query, cb) -> {
-            var cidade = cb.like(semAcentos(cb, root.get("cidade")), termo, '\\');
-            var estadoNormalizado = semAcentos(cb, root.get("estado"));
-            if (estado != null) {
-                return cb.or(cidade,
-                        cb.equal(estadoNormalizado, EstadoBrasil.normalizar(estado.name())),
-                        cb.equal(estadoNormalizado, estado.nomeNormalizado()));
-            }
-            return cb.or(cidade, cb.like(estadoNormalizado, termo, '\\'));
-        };
+        return estado == null ? naCidade(localizacao) : noEstado(localizacao);
     }
 
     private static Expression<String> semAcentos(CriteriaBuilder cb, Expression<String> campo) {

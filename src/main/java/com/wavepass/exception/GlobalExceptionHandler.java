@@ -25,10 +25,16 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErroRespostaDTO> tratarLimiteDoAssistente(
             AssistenteLimiteExcedidoException ex, HttpServletRequest request) {
         log.warn("Limite do provedor de IA atingido; nova tentativa em {} segundos", ex.getTentarNovamenteEmSegundos());
+        if (ex.getCause() instanceof com.openai.errors.RateLimitException limite) {
+            log.warn("Cota de IA: limiteTokens={} restantesTokens={} resetTokens={}",
+                    limite.headers().values("x-ratelimit-limit-tokens"),
+                    limite.headers().values("x-ratelimit-remaining-tokens"),
+                    limite.headers().values("x-ratelimit-reset-tokens"));
+        }
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                 .header(HttpHeaders.RETRY_AFTER, Long.toString(ex.getTentarNovamenteEmSegundos()))
                 .body(new ErroRespostaDTO(LocalDateTime.now(), HttpStatus.TOO_MANY_REQUESTS.value(),
-                        ex.getMessage(), request.getRequestURI(), null));
+                        ex.getMessage(), request.getRequestURI(), null, ex.getTentarNovamenteEmSegundos()));
     }
 
     @ExceptionHandler(AssistenteIndisponivelException.class)
